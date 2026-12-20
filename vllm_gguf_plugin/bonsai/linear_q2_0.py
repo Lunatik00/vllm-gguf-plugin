@@ -35,7 +35,7 @@ from . import q2_0
 from .nucleo import PesosQ2_0
 
 #: m hasta el que se usa el kernel GEMV (sin tensores de núcleo)
-M_GEMV = 8
+M_GEMV = 4
 #: filas de crudo por trozo al reempaquetar (limita la memoria temporal)
 FILAS_POR_TROZO = 8192
 
@@ -149,22 +149,26 @@ def _q2_0_gemm(
 
 
 def _config_gemm(m: int) -> tuple[int, int, int, int]:
-    """(BM, BN, num_warps, num_stages) según m."""
+    """(BM, BN, num_warps, num_stages) según m.
+
+    Elegidas barriendo tiles en la 3090 (salidas/a/exp_gemm.log; GPU compartida, así que
+    solo orientativas): gate_up 5120→34816 y down 17408→5120 con m = 16, 128, 2048.
+    """
     if m <= 16:
         return 16, 64, 4, 4
     if m <= 32:
         return 32, 64, 4, 4
-    if m <= 64:
-        return 64, 64, 4, 4
     if m <= 128:
-        return 64, 128, 4, 4
-    return 128, 128, 8, 3
+        return 64, 64, 8, 3
+    return 64, 128, 4, 3
 
 
-def _config_gemv(m: int) -> tuple[int, int, int, int]:
-    """(BM, BN, BK, num_warps) según m."""
+def _config_gemv(m: int, k: int) -> tuple[int, int, int, int]:
+    """(BM, BN, BK, num_warps) según m (salidas/a/exp_gemv.log)."""
     bm = triton.next_power_of_2(m)
-    return bm, 32, 256, 4
+    if m == 1:
+        return bm, 32, 512, 4
+    return bm, 16 if k > 8192 else 32, 512 if k > 8192 else 256, 2
 
 
 def q2_0_mm(x: torch.Tensor, qw: torch.Tensor, d: torch.Tensor) -> torch.Tensor:
@@ -177,9 +181,9 @@ def q2_0_mm(x: torch.Tensor, qw: torch.Tensor, d: torch.Tensor) -> torch.Tensor:
     if m == 0:
         return y
     if m <= M_GEMV:
-        bm, bn, bk, nw = _config_gemv(m)
-        if k % bk:
-            bk = 64
+        bm, bn, bk, nw = _config_gemv(m, k)
+        while k % bk:
+            bk //= 2
         grid = (triton.cdiv(n, bn),)
         _q2_0_gemv[grid](
             x, qw, d, y, m, n, k, x.stride(0), y.stride(0),

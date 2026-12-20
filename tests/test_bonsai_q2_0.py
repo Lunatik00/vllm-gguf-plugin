@@ -33,7 +33,7 @@ FORMAS = {
     "out_6144x5120": ["blk.0.ssm_out.weight"],
     "lm_head_5120x248320": ["output.weight"],
 }
-MS = (1, 7, 64, 512)
+MS = (1, 3, 7, 64, 512)  # 1 y 3: GEMV; 7 en adelante: GEMM
 TOL = 1e-2
 #: filas de referencia por trozo (W en fp32 de lm_head entera ocuparía 5 GB)
 TROZO = 16384
