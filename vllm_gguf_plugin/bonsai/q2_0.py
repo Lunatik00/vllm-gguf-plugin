@@ -27,7 +27,8 @@ def escalas_y_codigos(crudo: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     b = crudo.reshape(n, -1, BYTES)
     d = b[..., :2].contiguous().view(torch.float16).squeeze(-1)
     qs = b[..., 2:]
-    desp = torch.tensor([0, 2, 4, 6], dtype=torch.uint8, device=crudo.device)
+    # arange en el device: sin copia CPU->GPU (prohibida al capturar grafos CUDA)
+    desp = torch.arange(0, 8, 2, dtype=torch.uint8, device=crudo.device)
     q = (qs.unsqueeze(-1) >> desp) & 3
     return d, q.reshape(n, columnas(nbytes))
 
