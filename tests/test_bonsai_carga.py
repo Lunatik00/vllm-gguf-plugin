@@ -49,7 +49,7 @@ def tensores(lector):
 
 def _crudo(t, filas=None):
     d = t.data.reshape(-1, t.data.shape[-1])
-    return np.asarray(d if filas is None else d[:filas])
+    return np.array(d if filas is None else d[:filas])
 
 
 def test_q2_0_torch_igual_a_referencia(tensores):
