@@ -36,6 +36,8 @@ class GGUFConfig(QuantizationConfig):
         super().__init__()
         self.unquantized_modules = unquantized_modules or []
         self.linear_layouts: dict[str, GGUFLinearLayout] = {}
+        # Bonsai (Q2_0 + prism.hadamard): lo activa el loader antes de crear el modelo.
+        self.bonsai = None
 
     def __repr__(self) -> str:
         return "GGUFConfig()"
@@ -75,6 +77,10 @@ class GGUFConfig(QuantizationConfig):
         from .linear import GGUFLinearMethod
         from .vocal_embeds import GGUFEmbeddingMethod
 
+        if self.bonsai is not None:
+            metodo = self._get_bonsai_method(layer, prefix)
+            if metodo is not None:
+                return metodo
         if isinstance(layer, LinearBase):
             if is_layer_skipped_gguf(
                 prefix, self.unquantized_modules, self.packed_modules_mapping
@@ -93,6 +99,31 @@ class GGUFConfig(QuantizationConfig):
         if isinstance(layer, RoutedExperts):
             return GGUFMoEMethod(self, layer.moe_config)
         return None
+
+    def _get_bonsai_method(self, layer: torch.nn.Module, prefix: str):
+        from vllm.model_executor.layers.vocab_parallel_embedding import ParallelLMHead
+
+        from ..bonsai.linear import BonsaiEmbeddingMethod, BonsaiLinearMethod
+
+        if not isinstance(layer, (LinearBase, VocabParallelEmbedding)):
+            return None
+        if is_layer_skipped_gguf(
+            prefix, self.unquantized_modules, self.packed_modules_mapping
+        ):
+            if self.bonsai.ancho_rotado(prefix, self.packed_modules_mapping):
+                raise ValueError(f"{prefix}: peso plegado sin cuantizar no soportado")
+            return None
+        if isinstance(layer, LinearBase):
+            return BonsaiLinearMethod(
+                self, self.bonsai, prefix, layout=self.linear_layouts.get(prefix)
+            )
+        return BonsaiEmbeddingMethod(
+            self, self.bonsai, prefix, es_lm_head=isinstance(layer, ParallelLMHead)
+        )
+
+    def activar_bonsai(self, bonsai) -> None:
+        """Usa los métodos de Bonsai (Q2_0 + rotación de Hadamard) para este modelo."""
+        self.bonsai = bonsai
 
     def register_linear_layouts(
         self,
@@ -117,6 +148,8 @@ class GGUFConfig(QuantizationConfig):
             self.unquantized_modules = hf_to_vllm_mapper.apply_list(
                 self.unquantized_modules
             )
+        if self.bonsai is not None:
+            self.bonsai.aplicar_mapper(hf_to_vllm_mapper)
         if self.linear_layouts:
             layouts = self.linear_layouts
             mapped_names = hf_to_vllm_mapper.apply_list(list(layouts))

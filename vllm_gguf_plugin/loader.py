@@ -193,6 +193,28 @@ class GGUFModelLoader(BaseModelLoader):
         )
         return adapter.transform_weights(weights, model_config)
 
+    @staticmethod
+    def _prepare_bonsai(plan: GGUFLoadPlan, prefix: str):
+        """Config de Bonsai si el GGUF trae ``prism.hadamard`` (rotación plegada)."""
+        from .bonsai.config import ConfigBonsai
+        from .bonsai.metadatos import leer_metadatos
+
+        if len(plan.files.backbone) != 1:
+            return None
+        ruta = plan.files.backbone[0]
+        meta = leer_metadatos(ruta)
+        if meta is None:
+            return None
+        if prefix:
+            raise NotImplementedError("Bonsai con prefijo de modelo (borrador MTP)")
+        bonsai = ConfigBonsai.desde_gguf(ruta, meta, plan.name_map)
+        logger.info(
+            "GGUF con prism.hadamard: %d pesos plegados, variante '%s'",
+            len(bonsai.rotados),
+            bonsai.variante,
+        )
+        return bonsai
+
     def download_model(self, model_config: ModelConfig) -> None:
         self._prepare_model_files(model_config)
 
@@ -212,6 +234,9 @@ class GGUFModelLoader(BaseModelLoader):
             plan.linear_layouts,
             prefix=prefix,
         )
+        bonsai = self._prepare_bonsai(plan, prefix)
+        if bonsai is not None:
+            vllm_config.quant_config.activar_bonsai(bonsai)
 
         target_device = torch.device(device_config.device)
         with set_default_torch_dtype(model_config.dtype):
@@ -226,6 +251,8 @@ class GGUFModelLoader(BaseModelLoader):
                     vllm_config.quant_config,
                     prefix=prefix,
                 )
+            if bonsai is not None:
+                bonsai.verificar()
             model.load_weights(
                 self._iter_weights(adapter, plan, model_config),
             )
