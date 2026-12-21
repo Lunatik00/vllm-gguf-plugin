@@ -86,8 +86,24 @@ def _patch_engine_args() -> None:
         if self.speculative_config is not None:
             configured_model = configured_model or self.speculative_config.get("model")
 
-        config = original_create_speculative_config(self, *args, **kwargs)
         gguf_model = self.model_weights
+        original_spec = self.speculative_config
+        target = kwargs.get("target_model_config") or (args[0] if args else None)
+        if (
+            original_spec is not None
+            and original_spec.get("method") == "mtp"
+            and configured_model is None
+            and _is_gguf_reference(gguf_model)
+            and target is not None
+        ):
+            # vLLM >= 0.35 toma como borrador MTP el model_weights del objetivo (el
+            # GGUF) y busca config.json a su lado; el GGUF no lo trae: usar la misma
+            # fuente de config que el objetivo y cargar los pesos del GGUF (abajo).
+            self.speculative_config = dict(original_spec, model=target.model)
+        try:
+            config = original_create_speculative_config(self, *args, **kwargs)
+        finally:
+            self.speculative_config = original_spec
         if (
             config is not None
             and config.method == "mtp"

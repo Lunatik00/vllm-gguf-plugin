@@ -194,26 +194,41 @@ class GGUFModelLoader(BaseModelLoader):
         return adapter.transform_weights(weights, model_config)
 
     @staticmethod
-    def _prepare_bonsai(plan: GGUFLoadPlan, prefix: str):
-        """Config de Bonsai si el GGUF trae ``prism.hadamard`` (rotación plegada)."""
+    def _prepare_bonsai(plan: GGUFLoadPlan, adapter: BaseGGUFWeightsAdapter):
+        """Config de Bonsai si el GGUF trae ``prism.hadamard`` (rotación plegada).
+
+        Devuelve ``(config, es_borrador)``. El borrador MTP (``blk.<n>.nextn``) no
+        está plegado: sus pesos usan los métodos GGUF normales, y el embedding y el
+        ``lm_head`` (que sí rotan) se comparten con el modelo objetivo al cargar.
+        """
         from .bonsai.config import ConfigBonsai
         from .bonsai.metadatos import leer_metadatos
+        from .weights_adapter.qwen3_5 import Qwen35MtpGGUFAdapter
 
         if len(plan.files.backbone) != 1:
-            return None
+            return None, False
         ruta = plan.files.backbone[0]
         meta = leer_metadatos(ruta)
         if meta is None:
-            return None
-        if prefix:
-            raise NotImplementedError("Bonsai con prefijo de modelo (borrador MTP)")
+            return None, False
+        if isinstance(adapter, Qwen35MtpGGUFAdapter):
+            plegados = (meta.pesos | meta.inversos) & set(plan.name_map)
+            if plegados:
+                raise NotImplementedError(
+                    f"Bonsai: borrador MTP con pesos rotados {sorted(plegados)[:5]}"
+                )
+            logger.info(
+                "GGUF con prism.hadamard: borrador MTP de %d tensores sin rotar",
+                len(plan.name_map),
+            )
+            return None, True
         bonsai = ConfigBonsai.desde_gguf(ruta, meta, plan.name_map)
         logger.info(
             "GGUF con prism.hadamard: %d pesos plegados, variante '%s'",
             len(bonsai.rotados),
             bonsai.variante,
         )
-        return bonsai
+        return bonsai, False
 
     def download_model(self, model_config: ModelConfig) -> None:
         self._prepare_model_files(model_config)
@@ -225,7 +240,6 @@ class GGUFModelLoader(BaseModelLoader):
     def load_model(
         self, vllm_config: VllmConfig, model_config: ModelConfig, prefix: str = ""
     ) -> nn.Module:
-        device_config = vllm_config.device_config
         adapter, plan = self._prepare_adapter(model_config)
         logger.debug("GGUF unquantized modules: %s", plan.unquantized_modules)
         vllm_config.quant_config = cast(GGUFConfig, vllm_config.quant_config)
@@ -234,10 +248,27 @@ class GGUFModelLoader(BaseModelLoader):
             plan.linear_layouts,
             prefix=prefix,
         )
-        bonsai = self._prepare_bonsai(plan, prefix)
+        bonsai, borrador_bonsai = self._prepare_bonsai(plan, adapter)
+        quant_config = vllm_config.quant_config
+        # El borrador MTP se crea con el mismo quant_config que el objetivo: sin
+        # Bonsai mientras se crean sus capas (no rotan), y se devuelve al terminar.
+        bonsai_objetivo = quant_config.bonsai if borrador_bonsai else None
         if bonsai is not None:
-            vllm_config.quant_config.activar_bonsai(bonsai)
+            quant_config.activar_bonsai(bonsai)
+        elif borrador_bonsai:
+            quant_config.bonsai = None
 
+        try:
+            model = self._crear_y_cargar(
+                vllm_config, model_config, prefix, adapter, plan, bonsai
+            )
+        finally:
+            if borrador_bonsai:
+                quant_config.bonsai = bonsai_objetivo
+        return model
+
+    def _crear_y_cargar(self, vllm_config, model_config, prefix, adapter, plan, bonsai):
+        device_config = vllm_config.device_config
         target_device = torch.device(device_config.device)
         with set_default_torch_dtype(model_config.dtype):
             with target_device:

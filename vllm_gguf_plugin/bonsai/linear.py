@@ -37,6 +37,8 @@ class _MetodoBonsai:
         self.es_lineal = es_lineal
         self.es_q2_0 = False
         self.rotacion = None
+        #: dtype de salida si no es el de la entrada (lm_head: logits en fp32)
+        self.dtype_salida = None
 
     def process_weights_after_loading(self, layer: torch.nn.Module) -> None:
         self._materialize_gguf_parameters(layer)
@@ -76,7 +78,7 @@ class _MetodoBonsai:
         x: torch.Tensor,
         bias: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        dtype = x.dtype
+        dtype = self.dtype_salida or x.dtype
         if self.rotacion is None:
             if not self.es_q2_0:
                 return GGUFLinearMethod.apply(self, layer, x, bias)
@@ -131,6 +133,10 @@ class BonsaiEmbeddingMethod(_MetodoBonsai, GGUFEmbeddingMethod):
         )
         self.ancho_inverso = None if es_lm_head else bonsai.ancho_inverso(prefijo, fusionados)
         self.rotacion_inversa = None
+        if es_lm_head:
+            # El núcleo acumula en fp32 (B devuelve fp16): pasar los logits a bf16 los
+            # redondea a 1/8-1/4 en |logit| 16-64, con empates en el argmax codicioso.
+            self.dtype_salida = torch.float32
 
     def process_weights_after_loading(self, layer: torch.nn.Module) -> None:
         super().process_weights_after_loading(layer)
