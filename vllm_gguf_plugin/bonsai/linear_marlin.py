@@ -120,6 +120,8 @@ def gemm(
 
 class Nucleo:
     nombre = "b"
+    #: la rotación escribe x ya en fp16 (ahorra un cast por capa; ver nucleo.py)
+    dtype_entrada = torch.float16
 
     def __init__(self, desplazamiento: int = DESPLAZAMIENTO):
         self.desplazamiento = desplazamiento

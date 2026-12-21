@@ -11,15 +11,16 @@ Todo es torch puro y funciona con cualquier forma ``[..., ancho]`` (lotes de tok
 en fp16/bf16/fp32; el cálculo interno va en fp32 y el resultado vuelve al dtype de
 entrada, como llama.cpp (que multiplica en f32 por la matriz de rotación).
 
-Dos implementaciones de la FWHT, intercambiables:
+Tres implementaciones de la FWHT, intercambiables:
+- ``"triton"`` (la que usa el modelo en CUDA, ``hadamard_triton.py``): un solo kernel
+  que fusiona signos + FWHT + cast (y salida fp16 directa para la variante B).
 - ``"matmul"`` (por defecto): ``x.view(-1, b) @ H_b`` en fp32, exacta también con TF32
   porque la entrada se parte en sumandos bf16 (ver ``_partes_bf16``).
   Una sola GEMM por rotación; con b = 1024 son 2·1024 FLOP por elemento, ~5 % del
   costo de una pasada de Bonsai 27B, y se integra bien con torch.compile y grafos CUDA.
 - ``"mariposa"``: log2(b) pasadas de sumas y restas, O(b·log b) pero ~3·log2(b)
   lanzamientos de kernel; sirve como segunda referencia.
-Conviene un kernel Triton propio que fusione signos + permutación + FWHT + cast en
-una sola lectura y escritura de la activación (ver docs/plan-f1.md de albedo).
+``"matmul"`` y ``"mariposa"`` quedan como referencia en las pruebas y para CPU.
 """
 
 from __future__ import annotations
@@ -29,7 +30,7 @@ from collections.abc import Callable
 
 import torch
 
-FWHT_IMPLS = ("matmul", "mariposa")
+FWHT_IMPLS = ("matmul", "mariposa", "triton")
 
 
 def matriz_hadamard(n: int, *, device=None, dtype=torch.float32) -> torch.Tensor:
@@ -156,25 +157,36 @@ class RotacionHadamard:
     def to(self, device) -> RotacionHadamard:
         if self.signos is not None:
             self.signos = self.signos.to(device)
-        if self.impl == "matmul":
+        if self.impl == "matmul" or (self.impl == "triton" and torch.device(device).type != "cuda"):
             self.h = matriz_hadamard(self.bloque, device=device)
         return self
 
-    def _fwht(self, x: torch.Tensor) -> torch.Tensor:
-        return fwht_bloques(x, self.bloque, impl=self.impl, h=self.h)
+    def _triton(self, x: torch.Tensor, inversa: bool, dtype) -> torch.Tensor:
+        from .hadamard_triton import rotar
 
-    def entrada(self, x: torch.Tensor) -> torch.Tensor:
-        """Transforma la entrada de un lineal plegado. Mismo dtype y forma que ``x``."""
-        dtype = x.dtype
+        return rotar(x, self.signos, self.bloque, inversa=inversa, dtype=dtype)
+
+    def _fwht(self, x: torch.Tensor) -> torch.Tensor:
+        impl = "matmul" if self.impl == "triton" else self.impl  # triton en CPU
+        return fwht_bloques(x, self.bloque, impl=impl, h=self.h)
+
+    def entrada(self, x: torch.Tensor, dtype: torch.dtype | None = None) -> torch.Tensor:
+        """Transforma la entrada de un lineal plegado. Misma forma que ``x``; dtype el de
+        ``x`` o el pedido (fp16 para la variante B: la conversión va fusionada)."""
         if self.previo is not None:
             x = self.previo(x)
+        if self.impl == "triton" and x.is_cuda:
+            return self._triton(x, False, None if dtype == x.dtype else dtype)
+        dtype = dtype or x.dtype
         if self.signos is not None:
-            x = x * self.signos.to(dtype)  # cambio de signo: exacto en cualquier dtype
+            x = x * self.signos.to(x.dtype)  # cambio de signo: exacto en cualquier dtype
         return self._fwht(x).to(dtype)
 
     def inversa(self, z: torch.Tensor, dtype: torch.dtype | None = None) -> torch.Tensor:
         """Devuelve filas latentes a la base original: ``h = s ⊙ H_b(z)``."""
         dtype = dtype or z.dtype
+        if self.impl == "triton" and z.is_cuda:
+            return self._triton(z, True, dtype)
         y = self._fwht(z)
         if self.signos is not None:
             y = y * self.signos

@@ -17,7 +17,9 @@ Hadamard a la entrada y suma el bias. Una variante solo implementa ``NucleoQ2_0`
   ``pesos.liberar(capa)`` si ya no lo necesita.
 - ``multiplicar`` recibe ``x`` [m, k] contigua, YA ROTADA, en el dtype de las
   activaciones (bf16/fp16), y devuelve ``x @ W.T`` [m, n] en ese dtype, con
-  W = descuantizar(pesos.crudo). m va de 1 (decode) a max_num_batched_tokens.
+  W = descuantizar(pesos.crudo). Atributo opcional ``dtype_entrada``: si el núcleo
+  lo define (B: fp16), la rotación escribe ``x`` ya en ese dtype y el método lineal
+  convierte la salida al dtype de las activaciones. m va de 1 (decode) a max_num_batched_tokens.
   Si usa kernels propios (Triton/CUDA), debe registrarlos como op de torch con
   implementación fake para que torch.compile y los grafos CUDA de vLLM funcionen.
 

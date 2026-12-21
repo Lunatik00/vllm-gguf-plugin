@@ -129,5 +129,6 @@ class ConfigBonsai:
                 self.meta.bloque,
                 None if signos is None else torch.from_numpy(signos.astype("float32")),
                 previo=previo,
+                impl="triton" if torch.device(device).type == "cuda" else "matmul",
             ).to(device)
         return self._rotaciones[clave]

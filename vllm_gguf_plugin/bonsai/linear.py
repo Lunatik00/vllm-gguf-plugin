@@ -76,6 +76,7 @@ class _MetodoBonsai:
         x: torch.Tensor,
         bias: torch.Tensor | None = None,
     ) -> torch.Tensor:
+        dtype = x.dtype
         if self.rotacion is None:
             if not self.es_q2_0:
                 return GGUFLinearMethod.apply(self, layer, x, bias)
@@ -84,7 +85,10 @@ class _MetodoBonsai:
         else:
             # Con gdn_v_agrupado, ssm_out se plegó en el orden agrupado de cabezas,
             # que es el de las activaciones de vLLM: NO se aplica input_to_gguf.
-            x = self.rotacion.entrada(x)
+            # El núcleo puede pedir otra entrada (B: fp16); el cast va fusionado en la rotación.
+            x = self.rotacion.entrada(
+                x, getattr(self.bonsai.nucleo, "dtype_entrada", None) if self.es_q2_0 else None
+            )
             if not self.es_q2_0:
                 if self.layout is not None:
                     raise NotImplementedError(f"{self.prefijo}: rotación + layout + no Q2_0")
@@ -95,6 +99,8 @@ class _MetodoBonsai:
             out = x.new_empty(0, layer.weight.tensor_shape[0])
         else:
             out = self.bonsai.nucleo.multiplicar(layer, x)
+        if out.dtype != dtype:
+            out = out.to(dtype)
         if bias is not None:
             out = out + bias
         return out.view(*lead, -1)
